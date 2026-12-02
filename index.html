@@ -1,0 +1,421 @@
+<!doctype html>
+<!-- potato-chat: one file, zero dependencies, zero network except localhost Ollama.
+     Chats are never saved automatically (reload = gone; use "save" to keep one).
+     Only small preferences live in this browser's localStorage: per-model system
+     rules, context size, last model, theme. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src http://127.0.0.1:11434 http://localhost:11434">
+<title>potato chat</title>
+<style>
+  :root { --mono: Menlo, ui-monospace, monospace; --sans: Helvetica, "Helvetica Neue", Arial, sans-serif; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; }
+  body { display:flex; flex-direction:column; height:100vh; }
+  .bar, .status { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .grow { flex:1; }
+  #log { flex:1; overflow-y:auto; }
+  .m { display:flex; gap:8px; align-items:baseline; }
+  .body { white-space:pre-wrap; flex:1; min-width:0; overflow-wrap:anywhere; }
+  .acts { display:flex; gap:10px; }
+  .code { position:relative; }
+  .code pre { margin:0; overflow-x:auto; white-space:pre; font-family:var(--mono); }
+  .code .cp { position:absolute; top:3px; right:6px; }
+  .rules { display:none; }
+  .rules.open { display:block; }
+  .rules textarea { width:100%; height:4.2em; resize:vertical; font:inherit; }
+  .in { display:flex; gap:8px; align-items:flex-start; }
+  .in::before { padding-top:4px; }   /* = textarea padding, so the prompt shares the text's first line */
+  .t-im .in { align-items:center; }
+  .in textarea { flex:1; resize:none; height:2.6em; font:inherit; outline:none; margin:0; }
+  button, select, input, textarea { font:inherit; color:inherit; }
+  button { cursor:pointer; }
+  .bar select { max-width:20ch; }
+  .bar { gap:8px; }
+  label { display:flex; gap:4px; align-items:center; }
+  input[type=number] { width:9ch; -moz-appearance:textfield; appearance:textfield; }
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+  .ts { display:none; }
+  .h { font-weight:bold; }
+  details.think { opacity:.6; font-size:.9em; margin-bottom:4px; }
+  details.think > div { white-space:pre-wrap; }
+
+  /* ================= IRC ================= */
+  body.t-irc { background:#0c0c0c; color:#c8c8c8; font:13px/1.55 var(--mono); --warn:#d7af5f; --bad:#ff5f5f; }
+  .t-irc .bar { padding:4px 10px; background:#1c1c1c; border-bottom:1px solid #333; }
+  .t-irc .bar::before { content:"#potato"; color:#5fd75f; }
+  .t-irc select, .t-irc input { background:#0c0c0c; border:1px solid #333; padding:1px 4px; }
+  .t-irc .bar button, .t-irc .acts button, .t-irc .cp, .t-irc .status button { background:none; border:none; padding:0; color:#777; }
+  .t-irc .bar button::before, .t-irc .status button::before { content:"["; } .t-irc .bar button::after, .t-irc .status button::after { content:"]"; }
+  .t-irc button:hover { color:#fff; }
+  .t-irc label { color:#777; }
+  .t-irc #log { padding:8px 10px; }
+  .t-irc .ts { display:inline; color:#555; }
+  .t-irc .who::before { content:"<"; color:#555; } .t-irc .who::after { content:">"; color:#555; }
+  .t-irc .user .who { color:#5fd7ff; } .t-irc .bot .who { color:#d7af5f; }
+  .t-irc .acts { padding-left:calc(6ch + 8px); font-size:11px; margin-bottom:6px; }
+  .t-irc code { color:#ffd75f; }
+  .t-irc .code { border-left:2px solid #444; padding:4px 10px; margin:4px 0; color:#d0d0d0; }
+  .t-irc .h { color:#fff; }
+  .t-irc .rules { padding:6px 10px; border-bottom:1px solid #333; }
+  .t-irc .rules textarea, .t-irc .in textarea { background:#0c0c0c; border:1px solid #333; padding:4px; }
+  .t-irc .in { padding:6px 10px; border-top:1px solid #333; }
+  .t-irc .in::before { content:"[you]"; color:#5fd7ff; }
+  .t-irc .in textarea { border:none; }
+  .t-irc .in .send { display:none; }
+  .t-irc .status { padding:3px 10px; background:#1c1c1c; color:#777; font-size:11px; }
+  .t-irc .ok { color:#5fd75f; }
+
+  /* ================= MESSENGER ================= */
+  body.t-im { background:#c0c0c0; color:#000; font:13px/1.45 var(--sans); padding:6px; gap:6px; --warn:#a05a00; --bad:#c00000; }
+  .t-im .bar, .t-im .status { padding:2px; }
+  .t-im .bar button, .t-im .in .send, .t-im .status button { background:#c0c0c0; border:2px outset #eee; padding:1px 8px; }
+  .t-im .bar button:active, .t-im .in .send:active, .t-im .status button:active { border-style:inset; }
+  .t-im select, .t-im input { background:#fff; border:2px inset #eee; padding:0 3px; }
+  .t-im #log { background:#fff; border:2px inset #eee; padding:6px 8px; }
+  .t-im .m { display:block; }
+  .t-im .who { font-weight:bold; } .t-im .who::after { content:": "; }
+  .t-im .user .who { color:#c00000; } .t-im .bot .who { color:#0000c0; }
+  .t-im .m .body { display:inline; }
+  .t-im .acts { font-size:11px; margin:0 0 6px; }
+  .t-im .acts button, .t-im .cp { background:none; border:none; padding:0; color:#0000c0; text-decoration:underline; font-size:11px; }
+  .t-im code { font:12px var(--mono); }
+  .t-im .code { background:#ffffe1; border:1px solid #888; padding:4px 8px; margin:4px 0; font-size:12px; display:block; }
+  .t-im .rules textarea, .t-im .in textarea { background:#fff; border:2px inset #eee; padding:3px; }
+  .t-im .rules.open { padding:2px; }
+  .t-im .status { border:1px solid #888; border-color:#888 #fff #fff #888; font-size:11px; padding:1px 4px; }
+  .t-im .ok { color:#008000; }
+
+  /* ================= TELETYPE ================= */
+  body.t-tty { background:#f2eee3; color:#1d1d1b; font:13px/1.6 var(--mono); --warn:#8a5a00; --bad:#b00000; }
+  .t-tty .bar { padding:8px 14px; border-bottom:1px dashed #1d1d1b; text-transform:uppercase; font-size:11px; letter-spacing:.06em; }
+  .t-tty select, .t-tty input { background:none; border:none; border-bottom:1px solid #1d1d1b; text-transform:uppercase; padding:0; }
+  .t-tty .bar button, .t-tty .acts button, .t-tty .cp, .t-tty .status button { background:none; border:none; padding:0; text-transform:uppercase; letter-spacing:inherit; }
+  .t-tty .bar button:hover, .t-tty .status button:hover { background:#1d1d1b; color:#f2eee3; }
+  .t-tty #log { padding:12px 14px; }
+  .t-tty .who { display:none; }
+  .t-tty .user .body { font-weight:bold; }
+  .t-tty .user .body::before { content:"> "; }
+  .t-tty .bot { padding-left:2ch; }
+  .t-tty .acts { font-size:10px; letter-spacing:.06em; opacity:.45; margin:0 0 14px; padding-left:2ch; }
+  .t-tty .acts:hover { opacity:1; }
+  .t-tty code { text-decoration:underline; }
+  .t-tty .code { border:1px dotted #1d1d1b; padding:6px 10px; margin:6px 0; }
+  .t-tty .h { text-transform:uppercase; }
+  .t-tty .rules { padding:8px 14px; border-bottom:1px dashed #1d1d1b; }
+  .t-tty .rules textarea, .t-tty .in textarea { background:transparent; border:1px dotted #1d1d1b; padding:4px; }
+  .t-tty .in { padding:10px 14px; border-top:1px dashed #1d1d1b; }
+  .t-tty .in::before { content:">"; font-weight:bold; }
+  .t-tty .in textarea { border:none; }
+  .t-tty .in .send { display:none; }
+  .t-tty .status { padding:4px 14px 8px; font-size:10px; text-transform:uppercase; letter-spacing:.06em; }
+
+  /* ================= BBS ================= */
+  body.t-bbs { background:#0000a8; color:#c0c0c0; font:13px/1.5 var(--mono); --warn:#ffff55; --bad:#ff5555; }
+  .t-bbs .bar { padding:2px 10px; background:#00a8a8; color:#000; gap:8px; --warn:#000; --bad:#a80000; }
+  .t-bbs .bar::before { content:"■ POTATO"; font-weight:bold; }
+  .t-bbs select, .t-bbs input { background:#000; color:#ffff55; border:none; padding:0 4px; }
+  .t-bbs .bar button, .t-bbs .status button { background:none; border:none; padding:0; }
+  .t-bbs .bar button::first-letter, .t-bbs .status button::first-letter { color:#a80000; font-weight:bold; }
+  .t-bbs .bar button:hover, .t-bbs .status button:hover { background:#000; color:#fff; }
+  .t-bbs #log { margin:8px 10px; border:3px double #c0c0c0; padding:6px 10px; }
+  .t-bbs .ts { display:inline; color:#5555ff; }
+  .t-bbs .user .who { color:#ffff55; } .t-bbs .bot .who { color:#55ffff; }
+  .t-bbs .who::after { content:":"; color:#c0c0c0; }
+  .t-bbs .acts { padding-left:calc(6ch + 8px); font-size:11px; margin-bottom:6px; }
+  .t-bbs .acts button, .t-bbs .cp { background:none; border:none; padding:0; color:#5555ff; }
+  .t-bbs .acts button:hover { color:#fff; }
+  .t-bbs code { color:#fff; }
+  .t-bbs .code { background:#000; color:#55ff55; padding:4px 10px; margin:4px 0; }
+  .t-bbs .h { color:#fff; }
+  .t-bbs .rules { margin:8px 10px 0; padding:6px; border:3px double #c0c0c0; }
+  .t-bbs .rules textarea, .t-bbs .in textarea { background:#000; color:#fff; border:none; padding:4px; }
+  .t-bbs .in { padding:0 10px 6px; }
+  .t-bbs .in::before { content:"»"; color:#ffff55; }
+  .t-bbs .in .send { background:#c0c0c0; color:#000; border:none; padding:3px 10px; }
+  .t-bbs .status { padding:2px 10px; background:#00a8a8; color:#000; font-size:12px; --warn:#000; --bad:#a80000; }
+
+  /* writing indicator: three dots pulsing in turn, color follows the theme */
+  .dots span { opacity:.2; animation:dot 1.2s infinite; }
+  .dots span:nth-child(2) { animation-delay:.2s; } .dots span:nth-child(3) { animation-delay:.4s; }
+  @keyframes dot { 30% { opacity:1; } 60% { opacity:.2; } }
+  .warn { color:var(--warn); } .bad { color:var(--bad); font-weight:bold; }
+</style>
+</head>
+<body class="t-irc">
+<div class="bar">
+  <select id="model" title="model"></select>
+  <button id="sysbtn" type="button" title="standing instructions for this model">rules</button>
+  <label>ctx <input id="ctx" type="number" min="512" step="512" placeholder="default" title="changing this reloads the model"></label>
+  <span class="grow"></span>
+  <select id="theme" title="theme">
+    <option value="irc">irc</option><option value="im">messenger</option><option value="tty">teletype</option><option value="bbs">bbs</option>
+  </select>
+  <button id="save" type="button" title="download this chat as a file">save</button>
+  <button id="load" type="button" title="open a saved chat">load</button>
+  <button id="clear" type="button">clear</button>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</div>
+<div id="sysbox" class="rules">
+  <textarea id="sys" placeholder="Rules for this model: who it is, how it should answer. Remembered per model in this browser. Empty = none."></textarea>
+</div>
+<div id="log"></div>
+<form id="f" class="in">
+  <textarea id="in" placeholder="Enter to send · Shift+Enter newline · Esc stop" autofocus></textarea>
+  <button id="send" class="send">send</button>
+</form>
+<div class="status">
+  <span id="ps">…</span>
+  <button id="unload" type="button" hidden>unload</button>
+  <span class="grow"></span>
+  <span id="ctxm"></span>
+  <span id="stat"></span>
+</div>
+<script>
+const API = 'http://127.0.0.1:11434';
+const $ = id => document.getElementById(id);
+let history = [], ctrl = null, ctxLen = 0, lastUsed = 0;
+
+// ---- localStorage: preferences only, never chats. Every access may throw (private mode etc).
+const store = {
+  get(k, d = '') { try { return localStorage.getItem('pc:' + k) ?? d; } catch { return d; } },
+  set(k, v) { try { v === '' ? localStorage.removeItem('pc:' + k) : localStorage.setItem('pc:' + k, v); } catch {} }
+};
+
+// ---- tiny markdown: escape everything first, then add a few safe tags.
+const esc = s => s.replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+function inline(s) {
+  return esc(s).split('`').map((p, i) => i % 2 ? '<code>' + p + '</code>' :
+    p.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+     .replace(/(^|[^*\w])\*(?=\S)(.+?)(?<=\S)\*(?!\*)/g, '$1<i>$2</i>')).join('');
+}
+function md(src) {
+  const out = []; let text = [], code = null;
+  const flush = () => { const t = text.join('\n').replace(/^\n+|\n+$/g, ''); if (t) out.push(t); text = []; };
+  for (const line of src.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      if (code === null) { flush(); code = []; }
+      else { out.push(block(code)); code = null; }
+    } else if (code !== null) code.push(line);
+    else {
+      const h = line.match(/^#{1,6}\s+(.*)/), q = line.match(/^>\s?(.*)/);
+      text.push(h ? '<span class="h">' + inline(h[1]) + '</span>'
+             : q ? '<span class="q">│ ' + inline(q[1]) + '</span>' : inline(line));
+    }
+  }
+  if (code !== null) out.push(block(code));   // unclosed fence while streaming: still show as code
+  flush();
+  return out.join('');
+}
+const block = lines => '<div class="code"><button class="cp" type="button">copy</button><pre>' + esc(lines.join('\n')) + '</pre></div>';
+
+// ---- rendering
+const clock = () => new Date().toTimeString().slice(0, 5);
+// "hf.co/bartowski/TheDrummer_Cydonia-24B-v4.3-GGUF:IQ3_XXS" -> "cydonia", "hermes3:8b" -> "hermes3"
+const nick = name => (name || 'bot').split(':')[0].split('/').pop().replace(/^[^_]*_/, '').split('-')[0].toLowerCase();
+function msgEl(m, i) {
+  const frag = document.createDocumentFragment();
+  const d = document.createElement('div');
+  d.className = 'm ' + (m.role === 'user' ? 'user' : 'bot');
+  const ts = document.createElement('span'); ts.className = 'ts'; ts.textContent = m.time || '';
+  const who = document.createElement('span'); who.className = 'who'; who.textContent = m.role === 'user' ? 'you' : nick(m.model);
+  d.append(ts, who);
+  let t;
+  if (m.thinking) {
+    t = document.createElement('details'); t.className = 'think';
+    t.innerHTML = '<summary>thinking</summary><div></div>'; t.lastChild.textContent = m.thinking;
+  }
+  const b = document.createElement('div'); b.className = 'body';
+  if (m.thinking) b.appendChild(t);
+  if (m.role === 'user') b.textContent = m.content;
+  else b.insertAdjacentHTML('beforeend', md(m.content));
+  d.appendChild(b); frag.appendChild(d);
+  const a = document.createElement('div'); a.className = 'acts' + (m.role === 'user' ? ' r' : '');
+  a.dataset.i = i;
+  const last = i === history.length - 1, prevLast = i === history.length - 2;
+  a.innerHTML = '<button data-a="copy">copy</button>' +
+    (m.role === 'user' && (last || (prevLast && history[i + 1].role === 'assistant')) ? '<button data-a="edit">edit</button>' : '') +
+    (m.role === 'assistant' && last ? '<button data-a="regen">regenerate</button>' : '');
+  frag.appendChild(a);
+  return frag;
+}
+function render() {
+  $('log').innerHTML = '';
+  history.forEach((m, i) => $('log').appendChild(msgEl(m, i)));
+  $('log').scrollTop = 1e9;
+}
+
+// ---- models, per-model system prompt, settings
+async function loadModels() {
+  try {
+    const d = await (await fetch(API + '/api/tags')).json();
+    const want = store.get('model');
+    for (const m of d.models.sort((a, b) => a.name.localeCompare(b.name))) $('model').add(new Option(m.name, m.name, false, m.name === want));
+    onModel();
+  } catch { $('ps').innerHTML = '<span class="bad">Ollama not reachable on :11434</span>'; }
+}
+function onModel() {
+  store.set('model', $('model').value);
+  $('sys').value = store.get('sys:' + $('model').value);
+  sysLabel(); ctxLen = 0; meter(); refreshPs();
+}
+const sysLabel = () => $('sysbtn').textContent = $('sys').value.trim() ? 'rules*' : 'rules';
+$('model').onchange = onModel;
+$('sysbtn').onclick = () => { $('sysbox').classList.toggle('open'); if ($('sysbox').classList.contains('open')) $('sys').focus(); };
+$('sys').oninput = () => { store.set('sys:' + $('model').value, $('sys').value); sysLabel(); };
+$('ctx').value = store.get('ctx');
+$('ctx').onchange = () => {
+  store.set('ctx', $('ctx').value);
+  $('stat').innerHTML = '<span class="warn">context size changed: model reloads on next message</span>';
+};
+
+// ---- model status (GPU/CPU split) and context meter
+async function refreshPs() {
+  try {
+    const d = await (await fetch(API + '/api/ps')).json();
+    const m = d.models.find(x => x.name === $('model').value);
+    if (!m) { $('ps').textContent = 'not loaded'; $('unload').hidden = true; return; }
+    const gpu = m.size ? Math.round(100 * m.size_vram / m.size) : 0;
+    ctxLen = m.context_length || ctxLen;
+    $('ps').innerHTML = esc((m.size / 1e9).toFixed(1) + ' GB · ') +
+      (gpu >= 100 ? '100% GPU' : '<span class="bad">' + gpu + '% GPU / ' + (100 - gpu) + '% CPU (slow)</span>');
+    $('unload').hidden = false; meter();
+    const others = d.models.filter(x => x.name !== m.name).map(x => x.name);
+    if (others.length) $('ps').innerHTML += ' <span class="warn">· also loaded: ' + esc(others.join(', ')) + '</span>';
+  } catch {}
+}
+function meter() {
+  if (!lastUsed || !ctxLen) { $('ctxm').textContent = ''; return; }
+  const p = lastUsed / ctxLen;
+  $('ctxm').innerHTML = '<span class="' + (p >= 1 ? 'bad' : p > 0.8 ? 'warn' : '') + '">ctx ' +
+    lastUsed.toLocaleString() + ' / ' + ctxLen.toLocaleString() + (p >= 1 ? ' (oldest messages dropped)' : '') + '</span>';
+}
+$('unload').onclick = async () => {
+  await fetch(API + '/api/generate', { method: 'POST', body: JSON.stringify({ model: $('model').value, keep_alive: 0 }) }).catch(() => {});
+  refreshPs();
+};
+setInterval(() => { if (!document.hidden && !ctrl) refreshPs(); }, 5000);
+
+// ---- chat
+async function generate() {
+  const sys = $('sys').value.trim(), opts = {};
+  if ($('ctx').value !== '') opts.num_ctx = +$('ctx').value;
+  const messages = (sys ? [{ role: 'system', content: sys }] : []).concat(history.map(({ role, content }) => ({ role, content })));
+  const msg = { role: 'assistant', content: '', thinking: '', model: $('model').value, time: clock() };
+  history.push(msg); render();
+  const body = $('log').lastChild.previousSibling.querySelector('.body');
+  let think = null, timer = null;
+  const out = document.createElement('div'); body.appendChild(out);
+  const dots = document.createElement('span'); dots.className = 'dots'; dots.innerHTML = '<span>.</span><span>.</span><span>.</span>';
+  out.appendChild(dots);   // visible from the moment you send, removed by the final render()
+  const paint = () => { timer = null; out.innerHTML = md(msg.content); out.appendChild(dots); $('log').scrollTop = 1e9; };
+  ctrl = new AbortController(); $('send').textContent = 'stop'; $('stat').textContent = 'loading…';
+  try {
+    const r = await fetch(API + '/api/chat', { method: 'POST', signal: ctrl.signal,
+      body: JSON.stringify({ model: $('model').value, messages, stream: true, options: opts }) });
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { done, value } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line) continue;
+        const j = JSON.parse(line);
+        if (j.error) throw new Error(j.error);
+        if (j.message?.thinking) {
+          if (!think) { think = document.createElement('details'); think.className = 'think';
+            think.innerHTML = '<summary>thinking…</summary><div></div>'; body.prepend(think); }
+          msg.thinking += j.message.thinking; think.lastChild.textContent = msg.thinking;
+          $('stat').textContent = 'thinking…';
+        }
+        if (j.message?.content) {
+          msg.content += j.message.content; $('stat').textContent = 'writing…';
+          if (!timer) timer = setTimeout(paint, 100);   // live formatting, max ~10 redraws/s
+        }
+        if (j.done) {
+          if (j.eval_count) $('stat').textContent = (j.eval_count / (j.eval_duration / 1e9)).toFixed(1) + ' tok/s';
+          lastUsed = (j.prompt_eval_count || 0) + (j.eval_count || 0);
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') $('stat').textContent = 'stopped';
+    else { msg.content += '\n\n[error: ' + err.message + ']'; $('stat').textContent = ''; }
+  }
+  clearTimeout(timer);
+  if (!msg.thinking) delete msg.thinking;
+  ctrl = null; $('send').textContent = 'send';
+  render(); await refreshPs(); meter();
+}
+
+$('f').onsubmit = e => {
+  e.preventDefault();
+  if (ctrl) { ctrl.abort(); return; }               // second click = stop
+  const text = $('in').value.trim(); if (!text || !$('model').value) return;
+  $('in').value = '';
+  history.push({ role: 'user', content: text, time: clock() });
+  generate();
+};
+$('in').onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('f').requestSubmit(); }
+};
+document.onkeydown = e => { if (e.key === 'Escape' && ctrl) ctrl.abort(); };
+
+$('log').onclick = e => {
+  const t = e.target;
+  if (t.classList.contains('cp')) return copy(t.nextSibling.textContent, t);
+  const a = t.dataset.a; if (!a || ctrl) return;
+  const i = +t.parentNode.dataset.i;
+  if (a === 'copy') copy(history[i].content, t);
+  if (a === 'regen') { history.pop(); generate(); }
+  if (a === 'edit') {
+    $('in').value = history[i].content; history = history.slice(0, i);
+    render(); $('in').focus();
+  }
+};
+function copy(text, btn) {
+  navigator.clipboard.writeText(text).then(() => { const o = btn.textContent; btn.textContent = 'copied'; setTimeout(() => btn.textContent = o, 1000); });
+}
+
+// ---- clear / save / load (files only, on click)
+$('clear').onclick = () => { ctrl?.abort(); history = []; lastUsed = 0; render(); meter(); $('stat').textContent = ''; };
+$('save').onclick = () => {
+  if (!history.length) return;
+  const data = { model: $('model').value, system: $('sys').value, saved: new Date().toISOString(), messages: history };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  a.download = 'chat-' + data.saved.slice(0, 16).replace(/[:T]/g, '-') + '.json';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('load').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; $('file').value = ''; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (!Array.isArray(d.messages)) throw 0;
+    history = d.messages.filter(m => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      .map(m => { const o = { role: m.role, content: m.content };
+        for (const k of ['thinking', 'model', 'time']) if (typeof m[k] === 'string' && m[k]) o[k] = m[k];
+        return o; });
+    if (d.model && [...$('model').options].some(o => o.value === d.model)) { $('model').value = d.model; onModel(); }
+    if (typeof d.system === 'string' && d.system && d.system !== $('sys').value) {
+      $('sys').value = d.system; sysLabel();
+      $('stat').innerHTML = '<span class="warn">using the saved chat\'s rules (not stored)</span>';
+    }
+    lastUsed = 0; render(); meter();
+  } catch { $('stat').innerHTML = '<span class="bad">not a potato-chat file</span>'; }
+};
+
+// ---- theme (remembered in this browser)
+function setTheme(k) {
+  if (![...$('theme').options].some(o => o.value === k)) k = 'irc';
+  document.body.className = 't-' + k; $('theme').value = k; store.set('theme', k);
+}
+$('theme').onchange = () => setTheme($('theme').value);
+setTheme(store.get('theme', 'irc'));
+
+loadModels();
+</script>
+</body>
+</html>
